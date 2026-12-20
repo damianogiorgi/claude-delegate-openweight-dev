@@ -53,7 +53,10 @@ include = [
     "/src",
     "/tests",
     "/templates",
+    "/skills",
+    "/install-skill.sh",
     "/README.md",
+    "/CLAUDE.md",
     "/LICENSE",
     "/pyproject.toml",
 ]

@@ -1,0 +1,22 @@
+{
+  "mcpServers": {
+    "claude-delegate-openweight": {
+      "type": "stdio",
+      "command": "uv",
+      "args": [
+        "run",
+        "--directory",
+        "/absolute/path/to/claude-delegate-openweight-dev",
+        "claude-delegate-openweight"
+      ],
+      "env": {
+        "DELEGATE_BASE_URL": "http://127.0.0.1:8000",
+        "DELEGATE_MODEL": "qwen4",
+        "DELEGATE_AUTH_TOKEN": "dummy",
+        "DELEGATE_ALLOWED_TOOLS": "Read,Edit,Write,Glob,Grep,Bash",
+        "DELEGATE_TIMEOUT_SECONDS": "300",
+        "PYTHONUNBUFFERED": "1"
+      }
+    }
+  }
+}

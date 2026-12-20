@@ -34,7 +34,7 @@ This repository is meant to be installable by Claude Code itself. Point an assis
    - `CLAUDE.md` (delimited append; never overwrite existing instructions)
    - `.git/info/exclude` when the target is a git repository
 
-   From a restarted Claude Code session in the target project, the same flow is `/setup-openweight-delegate`. Optional arguments: checkout path, base URL (default `http://127.0.0.1:8000`), served model name (default `qwen4`).
+   From a restarted Claude Code session in the target project, the same flow is `/setup-openweight-delegate`. Optional arguments: checkout path, base URL (default `http://127.0.0.1:8000`), served model name (default `qwen4`). Before writing `.mcp.json`, the skill curls `<base_url>/v1/models` (`NO_PROXY=localhost,127.0.0.1`, `--max-time 5`) and lists each served model `id` plus `max_model_len` when present. One discovered model can be proposed as the default; multiple models require a user pick; an unreachable endpoint warns and falls back to a manual model name without aborting setup.
 
 4. Always finish by telling the user: **Claude Code only reads `.mcp.json` and `.claude/settings.local.json` at session startup.** They must **exit and restart `claude` in the target project directory** so the delegation MCP server and the `Edit` / `Write` / `Agent` deny rules become active. After the restart, run `delegate_health` as the first check.
 
@@ -45,7 +45,7 @@ If Claude Code is opened inside this clone, the root [`CLAUDE.md`](CLAUDE.md) re
 Paste this into Claude Code to run the whole flow:
 
 ```text
-Install and set up https://github.com/damianogiorgi/claude-delegate-openweight-dev for my project. Clone it to ~/.local/share/claude-delegate-openweight-dev if it is not already present, run uv sync, then run ./install-skill.sh so /setup-openweight-delegate is installed in ~/.claude/skills/. If I am already inside a target project directory, immediately follow skills/setup-openweight-delegate/SKILL.md to configure .mcp.json, .claude/settings.local.json, CLAUDE.md, and .git/info/exclude for that project. When finished, tell me to exit and restart claude in the target project directory because Claude Code only reads those files at session startup, then run delegate_health.
+Install and set up https://github.com/damianogiorgi/claude-delegate-openweight-dev for my project. Clone it to ~/.local/share/claude-delegate-openweight-dev if it is not already present, run uv sync, then run ./install-skill.sh so /setup-openweight-delegate is installed in ~/.claude/skills/. If I am already inside a target project directory, immediately follow skills/setup-openweight-delegate/SKILL.md to configure .mcp.json, .claude/settings.local.json, CLAUDE.md, and .git/info/exclude for that project. Before writing .mcp.json, curl the open-weight /v1/models endpoint, list the served model ids, and let me pick when more than one model is available. When finished, tell me to exit and restart claude in the target project directory because Claude Code only reads those files at session startup, then run delegate_health.
 ```
 
 ## Why this exists
@@ -127,7 +127,7 @@ Then, in the **project you want Opus to work on**, start Claude Code and run:
 /setup-openweight-delegate
 ```
 
-The skill locates this checkout, writes or safely merges `.mcp.json`, `.claude/settings.local.json`, and `CLAUDE.md`, and keeps those local files out of the target repo's `git status` via `.git/info/exclude`. Optional arguments: `/setup-openweight-delegate /absolute/path/to/claude-delegate-openweight-dev http://127.0.0.1:8000 qwen4`.
+The skill locates this checkout, probes `<base_url>/v1/models` to list served models, then writes or safely merges `.mcp.json`, `.claude/settings.local.json`, and `CLAUDE.md`, and keeps those local files out of the target repo's `git status` via `.git/info/exclude`. Optional arguments: `/setup-openweight-delegate /absolute/path/to/claude-delegate-openweight-dev http://127.0.0.1:8000 qwen4`. If the endpoint is down, setup still continues after a warning and a manual model choice (default `qwen4`).
 
 **Claude Code only reads `.mcp.json` and `.claude/settings.local.json` at session startup.** After `/setup-openweight-delegate` finishes, exit and restart `claude` in the target project, approve the project MCP server if prompted, then run `delegate_health`. With the hard guardrail in place, Opus cannot `Edit` or `Write` files itself and cannot spawn `Agent` subagents to bypass delegation.
 

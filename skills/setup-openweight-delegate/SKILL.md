@@ -45,12 +45,46 @@ Then verify:
 
 If `uv` or the checkout is missing, stop and tell the user how to clone the repo and run `uv sync`. Do not invent a path.
 
-## 2. Confirm endpoint and model
+## 2. Confirm endpoint and discover served models
+
+Do this **before** writing `.mcp.json`.
 
 - If the second invocation argument (`base_url`) is empty, use `http://127.0.0.1:8000`.
-- If the third invocation argument (`model`) is empty, use `qwen4`.
-- If the user passed values, use those.
-- Mention the values you will write. Do not append `/v1` to the base URL.
+- Do not append `/v1` to the base URL. The models URL is `<base_url>/v1/models`.
+- If the user passed a third argument (`model`), remember it as an explicit choice.
+
+Then probe the endpoint and list the models it serves. Use a short timeout and keep loopback traffic off any HTTP proxy:
+
+```bash
+NO_PROXY=localhost,127.0.0.1 no_proxy=localhost,127.0.0.1 \
+  curl -sS --max-time 5 \
+  -H "Accept: application/json" \
+  "<base_url>/v1/models"
+```
+
+If an auth token is configured, add it without printing the secret. Prefer `DELEGATE_AUTH_TOKEN` from the environment; otherwise reuse `mcpServers.claude-delegate-openweight.env.DELEGATE_AUTH_TOKEN` from an existing project `.mcp.json` when that value is present and is not the dummy default:
+
+```bash
+NO_PROXY=localhost,127.0.0.1 no_proxy=localhost,127.0.0.1 \
+  curl -sS --max-time 5 \
+  -H "Accept: application/json" \
+  -H "Authorization: Bearer <token>" \
+  "<base_url>/v1/models"
+```
+
+Parse the JSON and show every served model:
+
+- `id` (required for the choice)
+- `max_model_len` when that field is present on the model object (also accept `max_model_length` or `context_length` if `max_model_len` is absent)
+
+Choose the model as follows:
+
+- **One model, and the user did not pass a model explicitly:** show that model (`id` and `max_model_len` if present) and propose it as the default. Confirm with the user when they are available; otherwise use that single served `id`.
+- **Multiple models:** display the full list and let the user pick which model `id` to write into `.mcp.json`. Do not guess.
+- **User passed a model explicitly:** keep that value, but still show the discovered list. If the explicit name is not among the served ids, warn and ask whether to keep it or pick a listed id.
+- **Endpoint unreachable** (curl timeout or connection error, for example because the SSH tunnel is not open yet or the EC2 instance is stopped): warn cleanly. Do **not** fail the rest of setup. Fall back to letting the user specify the model name manually, with default `qwen4` if they do not choose another name.
+
+Never retry this probe against Anthropic. A closed tunnel is a warning for setup, not a reason to skip writing the project files.
 
 ## 3. Apply the project files
 

@@ -24,7 +24,7 @@ If the user asked to install and set up `https://github.com/damianogiorgi/claude
 
 1. Clone to a durable path such as `~/.local/share/claude-delegate-openweight-dev`, unless they chose another path or a clone already exists.
 2. In the clone: `uv sync` then `./install-skill.sh`.
-3. If a target project directory is known, apply `skills/setup-openweight-delegate/SKILL.md` there (`.mcp.json`, `.claude/settings.local.json`, `CLAUDE.md`, `.git/info/exclude`).
+3. If a target project directory is known, apply `skills/setup-openweight-delegate/SKILL.md` there. Probe `<base_url>/v1/models` and list served models before writing `.mcp.json`, then configure `.claude/settings.local.json`, `CLAUDE.md`, and `.git/info/exclude`.
 4. Tell the user to **exit and restart `claude` in the target project** because Claude Code only reads `.mcp.json` and `.claude/settings.local.json` at session startup. After restart, run `delegate_health`.
 
 ## Do not

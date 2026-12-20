@@ -62,9 +62,32 @@ def test_skill_documents_required_setup_steps() -> None:
         "session startup",
         "restart `claude`",
         "delegate_health",
+        "/v1/models",
+        "NO_PROXY=localhost,127.0.0.1",
+        "--max-time 5",
+        "max_model_len",
+        "Authorization: Bearer",
     ]
     for needle in required:
         assert needle in text, f"SKILL.md is missing required text: {needle}"
+
+
+def test_skill_discovers_models_before_writing_mcp_json() -> None:
+    text = SKILL.read_text(encoding="utf-8")
+    discovery_at = text.find("/v1/models")
+    mcp_write_at = text.find("Create or **safely merge** `.mcp.json`")
+    assert discovery_at != -1
+    assert mcp_write_at != -1
+    assert discovery_at < mcp_write_at
+    assert "curl" in text
+    assert "One model, and the user did not pass a model explicitly" in text
+    assert "propose it as the default" in text
+    assert "Multiple models" in text
+    assert "let the user pick" in text
+    assert "Endpoint unreachable" in text
+    assert "Do **not** fail the rest of setup" in text
+    assert "default `qwen4`" in text
+    assert "SSH tunnel" in text
 
 
 def test_skill_requires_restart_notice_and_health_check() -> None:

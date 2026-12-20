@@ -44,6 +44,9 @@ htmlcov/
 # Isolated worker home, session transcripts, and run metrics
 .delegate/
 
+# Local skill install metadata (created by ./install-skill.sh --copy)
+skills/setup-openweight-delegate/repo-root
+
 # Model weights and local runtime data (never commit)
 /models/
 *.safetensors

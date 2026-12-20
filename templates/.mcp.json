@@ -15,6 +15,8 @@
         "DELEGATE_AUTH_TOKEN": "dummy",
         "DELEGATE_ALLOWED_TOOLS": "Read,Edit,Write,Glob,Grep,Bash",
         "DELEGATE_TIMEOUT_SECONDS": "300",
+        "DELEGATE_PERMISSION_MODE": "acceptEdits",
+        "DELEGATE_PERMISSION_PROMPTS": "auto",
         "PYTHONUNBUFFERED": "1"
       }
     }

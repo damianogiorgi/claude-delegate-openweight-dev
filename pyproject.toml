@@ -1,6 +1,6 @@
 [project]
 name = "claude-delegate-openweight-dev"
-version = "0.1.0"
+version = "0.2.0"
 description = "MCP server that lets Claude Code (Opus) orchestrate while an open-weight model implements code through an isolated claude -p worker."
 readme = "README.md"
 license = { text = "Apache-2.0" }
@@ -44,6 +44,9 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/claude_delegate_openweight"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"src/claude_delegate_openweight/worker_settings.json" = "claude_delegate_openweight/worker_settings.json"
 
 [tool.hatch.build.targets.sdist]
 include = [

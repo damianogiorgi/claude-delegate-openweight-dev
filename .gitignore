@@ -41,6 +41,9 @@ htmlcov/
 !.env.example
 .claude/settings.local.json
 
+# Isolated worker home, session transcripts, and run metrics
+.delegate/
+
 # Model weights and local runtime data (never commit)
 /models/
 *.safetensors

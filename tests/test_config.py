@@ -17,6 +17,13 @@ def test_defaults(clean_delegate_env: None) -> None:
     assert config.max_turns is None
     assert config.claude_bin == "claude"
     assert config.models_url == "http://127.0.0.1:8000/v1/models"
+    assert config.messages_url == "http://127.0.0.1:8000/v1/messages"
+    assert config.permission_mode == "acceptEdits"
+    assert config.permission_prompts == "auto"
+    assert config.claude_config_dir is None
+    assert config.max_context_tokens is None
+    assert config.metrics_file == ".delegate/runs.jsonl"
+    assert config.resolved_worker_settings_path().is_file()
 
 
 def test_env_overrides_and_strips_slash(clean_delegate_env: None) -> None:
@@ -29,6 +36,13 @@ def test_env_overrides_and_strips_slash(clean_delegate_env: None) -> None:
             "DELEGATE_TIMEOUT_SECONDS": "12",
             "DELEGATE_MAX_TURNS": "7",
             "DELEGATE_CLAUDE_BIN": "/opt/claude",
+            "DELEGATE_PERMISSION_MODE": "dontAsk",
+            "DELEGATE_PERMISSION_PROMPTS": "none",
+            "DELEGATE_CLAUDE_CONFIG_DIR": "/tmp/worker-home",
+            "DELEGATE_WORKER_SETTINGS": "/tmp/worker-settings.json",
+            "DELEGATE_MAX_CONTEXT_TOKENS": "65536",
+            "DELEGATE_METRICS_FILE": "/tmp/runs.jsonl",
+            "DELEGATE_HEALTH_PROBE_TIMEOUT_SECONDS": "45",
         }
     )
     assert config.base_url == "http://127.0.0.1:9000"
@@ -39,6 +53,13 @@ def test_env_overrides_and_strips_slash(clean_delegate_env: None) -> None:
     assert config.timeout_seconds == 12
     assert config.max_turns == 7
     assert config.claude_bin == "/opt/claude"
+    assert config.permission_mode == "dontAsk"
+    assert config.permission_prompts == "none"
+    assert config.claude_config_dir == "/tmp/worker-home"
+    assert config.worker_settings_path == "/tmp/worker-settings.json"
+    assert config.max_context_tokens == 65536
+    assert config.metrics_file == "/tmp/runs.jsonl"
+    assert config.health_probe_timeout_seconds == 45.0
 
 
 def test_invalid_timeout_fails_fast(clean_delegate_env: None) -> None:
@@ -46,3 +67,13 @@ def test_invalid_timeout_fails_fast(clean_delegate_env: None) -> None:
         load_config({"DELEGATE_TIMEOUT_SECONDS": "nope"})
     with pytest.raises(ValueError, match="positive"):
         load_config({"DELEGATE_TIMEOUT_SECONDS": "0"})
+
+
+def test_auto_permission_mode_is_rejected(clean_delegate_env: None) -> None:
+    with pytest.raises(ValueError, match="server-side classifier"):
+        load_config({"DELEGATE_PERMISSION_MODE": "auto"})
+
+
+def test_metrics_can_be_disabled(clean_delegate_env: None) -> None:
+    config = load_config({"DELEGATE_METRICS_FILE": "off"})
+    assert config.metrics_file is None

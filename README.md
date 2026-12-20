@@ -34,20 +34,22 @@ flowchart LR
 Flow:
 
 1. Opus reads the repository and writes a plan.
-2. Opus calls `delegate_health()` (`GET {DELEGATE_BASE_URL}/v1/models`).
+2. Opus calls `delegate_health()` (three-level preflight: models, text round-trip, tool-use round-trip).
 3. Opus calls `delegate_implement(...)` with a bounded brief.
-4. The MCP server starts `claude -p` with `ANTHROPIC_API_KEY` removed, nested-session guards removed, and every Claude model alias pinned to `DELEGATE_MODEL`.
+4. The MCP server starts `claude -p` in a dedicated `CLAUDE_CONFIG_DIR`, with Anthropic credentials removed, nested-session guards removed, and every Claude model alias pinned to `DELEGATE_MODEL`.
 5. The worker talks only to the open-weight `/v1/messages` endpoint.
-6. Opus inspects the real `git diff`, runs tests and linters, and delegates again if needed.
+6. Opus inspects the real `git diff`, runs tests and linters, and on review-fix rounds resumes the same worker `session_id`.
 
 ## Requirements
 
 - Python 3.11+
 - [uv](https://docs.astral.sh/uv/)
 - Claude Code CLI (`claude`) on `PATH` for both the orchestrator and the worker
+- Claude Code **v2.1.257+** is required for `CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1`
+- Claude Code **v2.1.259+** is required for `--permission-prompts none` (the default `DELEGATE_PERMISSION_PROMPTS=auto` detects the installed version and skips the flag on older CLIs)
 - An Anthropic-compatible server that exposes:
   - `GET /v1/models`
-  - `POST /v1/messages`
+  - `POST /v1/messages` (including tool use)
 - For the reference GPU setup: AWS `g6e.2xlarge` (NVIDIA L40S) running vLLM, reached over an SSH tunnel or Tailscale
 
 ## Quickstart
@@ -75,13 +77,16 @@ In the **project you want Opus to work on**, copy the templates:
 # from the target project root
 cp /absolute/path/to/claude-delegate-openweight-dev/templates/.mcp.json .mcp.json
 cp /absolute/path/to/claude-delegate-openweight-dev/templates/CLAUDE.md CLAUDE.md
+cp /absolute/path/to/claude-delegate-openweight-dev/templates/.gitignore .gitignore
 mkdir -p .claude
 cp /absolute/path/to/claude-delegate-openweight-dev/templates/.claude/settings.local.json .claude/settings.local.json
 ```
 
+If the target project already has a `.gitignore`, append the `.delegate/` line from the template instead of overwriting the file. That directory holds the isolated worker home, session transcripts, and JSONL run metrics.
+
 Edit `.mcp.json` and replace `/absolute/path/to/claude-delegate-openweight-dev` with the real clone path on that machine. Leave `DELEGATE_BASE_URL` at `http://127.0.0.1:8000` when you use the SSH tunnel described below.
 
-Start Claude Code in the target project, approve the project MCP server if prompted, and ask Opus to implement a change. With the hard guardrail in place, Opus cannot `Edit` or `Write` files itself.
+Start Claude Code in the target project, approve the project MCP server if prompted, and ask Opus to implement a change. With the hard guardrail in place, Opus cannot `Edit` or `Write` files itself and cannot spawn `Agent` subagents to bypass delegation.
 
 Optional: run the server by hand (stdio; it will wait for an MCP host):
 
@@ -91,38 +96,60 @@ uv run claude-delegate-openweight
 
 ## MCP tools
 
-### `delegate_health()`
+### `delegate_health(quick=False)`
 
-Calls `GET {DELEGATE_BASE_URL}/v1/models` and reports:
+Runs a structured preflight and returns `status` of `pass`, `warn`, or `fail`:
 
-- reachability
-- latency in milliseconds
-- HTTP status
-- whether `DELEGATE_MODEL` is listed
+1. **Level 1 — models.** `GET {DELEGATE_BASE_URL}/v1/models`. Confirms the backend is reachable, reports latency and HTTP status, checks that `DELEGATE_MODEL` is listed, and inspects `max_model_len` when the server exposes it. If `max_model_len < 65536`, the result is a warning: Claude Code worker sessions often need a larger window.
+2. **Level 2 — text round-trip.** `POST {DELEGATE_BASE_URL}/v1/messages` asking the model to reply `PONG`. Skipped when `quick=true`.
+3. **Level 3 — tool use.** `POST /v1/messages` with a dummy `get_weather` tool. Passes only when the response contains a `tool_use` block. This catches a vLLM server that is missing `--enable-auto-tool-choice` / `--tool-call-parser`. Skipped when `quick=true`.
 
-If the backend is unreachable, the tool fails immediately with an actionable error (tunnel closed, instance stopped, local server down). It does not fall back to Anthropic.
+Use `delegate_health(quick=true)` for a fast metadata-only check. The default full preflight is the one to run before the first implementation of a session.
 
-### `delegate_implement(task, target_files=None, working_dir=None, max_turns=None)`
+If the backend is unreachable, the tool fails immediately with an actionable error (tunnel closed, instance stopped, local server down). It does not fall back to Anthropic. A `warn` result still returns successfully so the orchestrator can decide whether the task fits the reported context window.
+
+### `delegate_implement(task, target_files=None, working_dir=None, max_turns=None, resume_session_id=None)`
 
 Runs an isolated headless worker:
 
 ```text
-claude -p <brief> --model <DELEGATE_MODEL> --allowedTools <DELEGATE_ALLOWED_TOOLS> --permission-mode dontAsk
+claude -p <brief> --model <DELEGATE_MODEL> --allowedTools <DELEGATE_ALLOWED_TOOLS> \
+  --permission-mode acceptEdits --settings <worker-settings.json> \
+  --setting-sources user --strict-mcp-config --bare --output-format json
 ```
 
-The tool returns JSON with stdout, stderr, exit code, elapsed seconds, timeout flag, and (inside a git repository) `git diff --stat` plus untracked files. A timeout or non-zero exit is returned as `ok: false`. The server never retries the same task against Anthropic.
+On Claude Code v2.1.259+, the default configuration also passes `--permission-prompts none` so unanswered headless prompts are denied instead of hanging. Pass `resume_session_id` with the `session_id` from a previous result to continue that worker session (`--resume`).
+
+The tool returns JSON with stdout, stderr, parsed `result`, `session_id`, exit code, elapsed seconds, timeout flag, token usage when Claude Code reports it, and (inside a git repository) `git diff --stat` plus untracked files. A timeout or non-zero exit is returned as `ok: false`. The server never retries the same task against Anthropic.
+
+### Session resume workflow
+
+1. First `delegate_implement` call starts a new worker session and returns `session_id`.
+2. Opus reviews `git diff` and test output.
+3. If fixes are needed, the next brief is sent with `resume_session_id=<session_id>`. The worker keeps its prior context, and vLLM prefix caching can reuse the shared prompt prefix.
+4. Omit `resume_session_id` only when starting a genuinely new task or when the previous session is unusable.
+
+Resume requires the same working directory and the same dedicated `CLAUDE_CONFIG_DIR` (default `.delegate/worker-home` under the target project).
 
 ## Environment variables
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `DELEGATE_BASE_URL` | `http://127.0.0.1:8000` | Origin of the open-weight server. Do **not** append `/v1`; Claude Code adds `/v1/messages` itself. Copied into the worker as `ANTHROPIC_BASE_URL`. |
-| `DELEGATE_MODEL` | `qwen4` | Served model name. Passed as `--model` and written to all three `ANTHROPIC_DEFAULT_*_MODEL` aliases. Must match `--served-model-name` (no slash). |
+| `DELEGATE_MODEL` | `qwen4` | Served model name. Passed as `--model` and written to `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL`, `ANTHROPIC_DEFAULT_FABLE_MODEL`, and `CLAUDE_CODE_SUBAGENT_MODEL`. Must match `--served-model-name` (no slash). |
 | `DELEGATE_AUTH_TOKEN` | `dummy` | Copied into the worker as `ANTHROPIC_AUTH_TOKEN`. vLLM accepts a dummy value unless you configured real auth. |
 | `DELEGATE_ALLOWED_TOOLS` | `Read,Edit,Write,Glob,Grep,Bash` | Passed to `claude -p --allowedTools`. |
 | `DELEGATE_TIMEOUT_SECONDS` | `300` | Wall-clock limit for one worker run. On expiry the process is killed. |
 | `DELEGATE_MAX_TURNS` | unset | Optional default for `--max-turns`. A `max_turns` argument on the tool overrides this. |
 | `DELEGATE_CLAUDE_BIN` | `claude` | Claude Code executable name or path. |
+| `DELEGATE_PERMISSION_MODE` | `acceptEdits` | Worker `--permission-mode`. Do **not** set `auto`: auto mode relies on Anthropic's server-side classifier, which an isolated open-weight worker cannot reach. The server rejects `auto`. |
+| `DELEGATE_PERMISSION_PROMPTS` | `auto` | Controls `--permission-prompts`. `auto` adds `none` only on Claude Code v2.1.259+. `none` or `host` always pass the flag (requires v2.1.259+). `off` never passes the flag. |
+| `DELEGATE_CLAUDE_CONFIG_DIR` | `.delegate/worker-home` | Dedicated worker `CLAUDE_CONFIG_DIR`. Relative paths are resolved against the worker `working_dir`. Created automatically. Keeps the worker away from `~/.claude` (claude.ai login, user skills, user MCPs, user memory). |
+| `DELEGATE_WORKER_SETTINGS` | packaged `worker_settings.json` | Path passed to `claude -p --settings`. The default file denies dangerous git mutations, `WebFetch`, and `WebSearch`, while allowing normal read/edit/test tools under `acceptEdits`. |
+| `DELEGATE_MAX_CONTEXT_TOKENS` | unset | When set, copied to the worker as `CLAUDE_CODE_MAX_CONTEXT_TOKENS`. |
+| `DELEGATE_METRICS_FILE` | `.delegate/runs.jsonl` | JSONL metrics path, resolved against `working_dir` when relative. Set to `off` to disable logging. |
+| `DELEGATE_HEALTH_TIMEOUT_SECONDS` | `5` | Timeout for `GET /v1/models`. |
+| `DELEGATE_HEALTH_PROBE_TIMEOUT_SECONDS` | `30` | Timeout for the level-2 and level-3 `POST /v1/messages` probes. |
 
 The parent orchestrator environment is left unchanged. Isolation applies only to the worker subprocess.
 
@@ -139,12 +166,12 @@ Two independent layers keep implementation on the open-weight path.
 ```json
 {
   "permissions": {
-    "deny": ["Edit", "Write"]
+    "deny": ["Edit", "Write", "Agent"]
   }
 }
 ```
 
-Claude Code will refuse orchestrator `Edit` and `Write` calls. Opus can still `Read`, `Glob`, `Grep`, and `Bash` (so it can run tests and `git diff`). Implementation has to go through the worker, which is a different process and is not bound by the orchestrator's deny list.
+Claude Code will refuse orchestrator `Edit`, `Write`, and `Agent` calls. Denying `Agent` stops Opus from spawning internal Claude cloud subagents to bypass delegation. Opus can still `Read`, `Glob`, `Grep`, and `Bash` (so it can run tests and `git diff`). Implementation has to go through the worker, which is a different process. The worker is started with `--setting-sources user`, `--bare`, and `--strict-mcp-config` so it does not inherit the orchestrator's project deny list, `CLAUDE.md`, or `.mcp.json`.
 
 Copy `settings.local.json` only in projects where you want that lock. Keep it out of commits if your team treats local Claude settings as private; the template in this repository is the source of truth.
 
@@ -155,11 +182,17 @@ The MCP server copies the parent environment and then, **for the worker only**:
 | Action | Why |
 | --- | --- |
 | Strip `ANTHROPIC_API_KEY` | Avoids Claude Code's `Auth conflict` warning and accidental Anthropic API billing. |
-| Strip `CLAUDECODE` (and related nested-session guards) | Nested `claude -p` can start cleanly from an MCP server that Claude Code itself launched. |
+| Strip `CLAUDE_CODE_OAUTH_TOKEN` | The worker must not reuse the user's claude.ai OAuth login. |
+| Strip `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT` (and related nested-session guards) | Nested `claude -p` can start cleanly from an MCP server that Claude Code itself launched. |
+| Set `CLAUDE_CONFIG_DIR` to a dedicated worker home | The worker never reads `~/.claude`: no user login, skills, MCPs, or memory. |
 | Set `ANTHROPIC_BASE_URL` = `DELEGATE_BASE_URL` | Worker traffic goes to vLLM / the local server, not `api.anthropic.com`. |
 | Set `ANTHROPIC_AUTH_TOKEN` = `DELEGATE_AUTH_TOKEN` | Satisfies Claude Code's custom-endpoint auth without an Anthropic key. |
-| Set `ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL`, and `ANTHROPIC_DEFAULT_HAIKU_MODEL` to `DELEGATE_MODEL` | Internal sub-calls that resolve `opus` / `sonnet` / `haiku` stay on the open-weight model. |
+| Set `ANTHROPIC_MODEL` and every `ANTHROPIC_DEFAULT_*_MODEL` alias, including Fable, to `DELEGATE_MODEL` | Internal sub-calls that resolve `opus` / `sonnet` / `haiku` / `fable` stay on the open-weight model. |
+| Set `CLAUDE_CODE_SUBAGENT_MODEL` = `DELEGATE_MODEL` and `CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1` | Any worker subagent is forced onto the open-weight model (Claude Code v2.1.257+). |
+| Set `CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1` and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` | Avoids beta headers and phone-home traffic that a local OpenAI/Anthropic-compatible server may reject. |
+| Ensure `localhost` and `127.0.0.1` are in `NO_PROXY` / `no_proxy` | Loopback traffic to a local vLLM or SSH tunnel is not sent through an HTTP proxy. Existing entries are preserved. |
 | Pass `--model <DELEGATE_MODEL>` | The worker session itself starts on the served name. |
+| Pass `--settings` with the worker deny list | Blocks `git commit` / `push` / `reset` / `checkout` / `switch` / `rebase` / `stash`, plus `WebFetch` and `WebSearch`. |
 
 On timeout or error the process is killed or returned as a failure. There is no second attempt with Anthropic credentials restored.
 
@@ -303,11 +336,18 @@ Tailscale works the same way if the instance and the laptop share a tailnet: poi
 
 Any process that serves `GET /v1/models` and Anthropic-compatible `POST /v1/messages` can replace vLLM. Set `DELEGATE_BASE_URL` to that origin and `DELEGATE_MODEL` to the served name. Tool calling must work; Claude Code's worker is an agent, not a plain chat client.
 
+## JSONL run metrics
+
+When metrics are enabled (the default), each `delegate_implement` call appends one JSON object to `.delegate/runs.jsonl` in the target project, or to `DELEGATE_METRICS_FILE` when that variable is set. Each line includes a UTC timestamp, model, `session_id`, `resumed`, `duration_sec`, `exit_code`, `is_error`, `num_turns`, token usage fields when Claude Code reports them (`input_tokens`, `output_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`), and a `git diff --shortstat` summary.
+
+The log never includes auth tokens, API keys, or the implementation prompt. Keep `.delegate/` gitignored.
+
 ## Using the orchestrator day to day
 
 1. Open the SSH tunnel (or confirm Tailscale).
 2. In the target project, start `claude` on your Pro/Max login.
 3. Ask for a change. Opus should health-check, delegate, then show you `git diff` and test output.
+4. If review finds problems, Opus should call `delegate_implement` again with `resume_session_id` set to the previous `session_id`.
 
 If you did **not** copy `settings.local.json`, the `CLAUDE.md` instructions are still in force, but they are advisory. The deny list is what makes direct edits impossible.
 
@@ -317,12 +357,15 @@ If you did **not** copy `settings.local.json`, the `CLAUDE.md` instructions are 
 | --- | --- |
 | `delegate_health` says unreachable | Tunnel process still running? EC2 instance started? `curl http://127.0.0.1:8000/v1/models` on the laptop? |
 | Health succeeds but `model_listed` is false | `DELEGATE_MODEL` must equal `--served-model-name` (`qwen4` in the guide). Hugging Face IDs with a slash are a poor fit for Claude Code. |
-| Worker `Auth conflict` or Anthropic billing | The worker env must not contain `ANTHROPIC_API_KEY`. Confirm you are calling `delegate_implement`, not exporting a custom base URL in the parent shell. |
+| Worker `Auth conflict` or Anthropic billing | The worker env must not contain `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`. Confirm you are calling `delegate_implement`, not exporting a custom base URL in the parent shell. |
 | Nested `claude -p` refuses to start | `CLAUDECODE` must be stripped in the worker env. This server does that; a hand-rolled subprocess may not. |
-| Tool calls arrive as plain text | vLLM needs `--enable-auto-tool-choice --tool-call-parser qwen4`. Do not set `VLLM_USE_RUST_FRONTEND=1` on this image. |
+| Worker sees your skills, MCPs, or claude.ai login | Confirm `CLAUDE_CONFIG_DIR` points at `.delegate/worker-home` (or `DELEGATE_CLAUDE_CONFIG_DIR`), not `~/.claude`. |
+| `unknown option --permission-prompts` | Upgrade Claude Code to v2.1.259+, or set `DELEGATE_PERMISSION_PROMPTS=off`. The default `auto` setting already skips the flag on older CLIs. |
+| Tool calls arrive as plain text | Full `delegate_health()` level 3 should fail. vLLM needs `--enable-auto-tool-choice --tool-call-parser qwen4`. Do not set `VLLM_USE_RUST_FRONTEND=1` on this image. |
+| Health warns that `max_model_len < 65536` | Raise vLLM `--max-model-len` if the model supports it, or keep briefs small. Set `DELEGATE_MAX_CONTEXT_TOKENS` so Claude Code assumes the correct window. |
 | vLLM exits: `max_num_seqs exceeds available Mamba cache blocks` | Lower `--max-num-seqs` (the guide uses 16). |
 | Root disk full | Confirm `/var/lib/docker` and `/var/lib/containerd` are symlinks onto `/mnt/models`. |
-| Opus edits files itself | Copy `templates/.claude/settings.local.json` and restart Claude Code so `Edit`/`Write` are denied. |
+| Opus edits files itself or spawns `Agent` | Copy `templates/.claude/settings.local.json` and restart Claude Code so `Edit`/`Write`/`Agent` are denied. |
 | Worker times out | Raise `DELEGATE_TIMEOUT_SECONDS`, shrink the brief, or set `max_turns`. Inspect partial `git diff`. |
 
 ## Development
@@ -340,7 +383,7 @@ Tests mock HTTP and the Claude CLI. They do not need a GPU, a tunnel, or Anthrop
 - **Tailscale zero-open-ports.** Join the instance to a tailnet, keep vLLM on loopback or the Tailscale interface only, and drop public SSH once Session Manager or Tailscale SSH is in place.
 - **systemd idle auto-stop.** A unit that watches vLLM idle time and stops the EC2 instance after a quiet period, so a forgotten `g6e.2xlarge` does not run overnight.
 - **On-demand EC2 start.** A small helper that starts the instance, waits for `/v1/models`, then opens the tunnel before the first `delegate_health()` of the day.
-- Richer worker transcripts (`--output-format stream-json`) for Opus review without changing the isolation model.
+- Richer worker transcripts for Opus review without changing the isolation model. Session resume and JSON `--output-format` are already in place.
 
 ## License
 
